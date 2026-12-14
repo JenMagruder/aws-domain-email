@@ -1,5 +1,8 @@
 terraform {
   required_version = ">= 1.10"
+  # Part 2: uncomment the line below to store state in S3.
+  # Settings come from backend.hcl. See backend.hcl.example.
+  #backend "s3" {}
 
   required_providers {
     aws = {

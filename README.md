@@ -119,10 +119,85 @@ The `.gitignore` already covers them. Run `git status` before your first push an
 
 About $0.50 a month on free tier, mostly the Route 53 hosted zone. About $0.60 to $0.75 past free tier. If your domain is already in Route 53, this only adds pennies.
 
-## Clean up
+# Part 2: Secure it
+
+## What Part 2 adds
+
+| Piece | What it does |
+| --- | --- |
+| KMS key | Encrypts your Terraform state |
+| S3 bucket | Holds your Terraform state. Versioning is optional. |
+
+These live in the `bootstrap` folder. You run it once, by hand.
+
+## Step 1: Bootstrap the state bucket
 
 ```bash
-terraform destroy
+cd bootstrap
+cp terraform.tfvars.example terraform.tfvars
+# set region to the same one you used in Part 1
+
+terraform init
+terraform plan
+terraform apply
 ```
 
-Empty the inbound S3 bucket first if it has mail in it, or the destroy will fail on that bucket.
+The plan should say **7 to add, 0 to change, 0 to destroy**.
+
+### Optional: versioning
+
+Every time you run `terraform apply`, your state file gets overwritten. Versioning makes S3 keep the old copies instead of throwing them away. If your state ever gets corrupted or you delete something by mistake, you can restore an older copy from the S3 console.
+
+The tradeoff is that every old copy still has your SMTP password in it. That's why the second optional block deletes old copies after 90 days.
+
+**Cost:** less than a penny a month. A state file for this project is only a few KB, and S3 charges by the GB. Even with a new copy every time you apply, you'd never notice it on your bill.
+
+**To turn it on:** uncomment both optional blocks in `bootstrap/main.tf` before you apply. The first one turns on versioning. The second one cleans up old copies. Then the plan says **9 to add** instead of 7.
+
+### Get your values
+
+```bash
+terraform output -raw backend_hcl
+```
+
+Keep the state file in the `bootstrap` folder. It has no secrets, but you need it if you ever change the bucket.
+
+## Step 2: Make backend.hcl
+
+In the main folder, make a copy of `backend.hcl.example` and name it `backend.hcl`. Open it and replace the bucket, region, and KMS key with the values from the output above.
+
+## Step 3: Turn on the S3 backend
+
+In the main folder, open `versions.tf` and uncomment this line:
+
+```hcl
+backend "s3" {}
+```
+
+## Step 4: Move your state to S3
+
+From the main folder:
+
+```bash
+terraform init -migrate-state -backend-config=backend.hcl
+```
+
+On Windows PowerShell, put quotes around the whole flag, or PowerShell splits it at the dot:
+
+```powershell
+terraform init -migrate-state "-backend-config=backend.hcl"
+```
+
+Type `yes` when it asks to copy your state to S3. Then run `terraform plan`. It should say **No changes**. If it wants to add or destroy anything, stop and check that `backend.hcl` is right.
+
+Once the plan is clean, delete `terraform.tfstate` and `terraform.tfstate.backup` from the main folder. They still have your SMTP password in them, and S3 has the real copy now.
+
+## Never commit this either
+
+- `backend.hcl` has your account ID and KMS key
+
+The `.gitignore` already covers it.
+
+## Cost
+
+Part 2 adds about $1 a month for the KMS key. That brings the total to about $1.50 on free tier.
