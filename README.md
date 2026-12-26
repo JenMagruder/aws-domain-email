@@ -121,22 +121,50 @@ About $0.50 a month on free tier, mostly the Route 53 hosted zone. About $0.60 t
 
 # Part 2: Secure it
 
+**New to any of this?** Part 2 uses S3, KMS, IAM, CodePipeline, and CodeBuild. If any of those are new to you, [AWS Skill Builder](https://skillbuilder.aws) has free training on all of them.
+
 ## What Part 2 adds
 
-| Piece | What it does |
-| --- | --- |
-| KMS key | Encrypts your Terraform state |
-| S3 bucket | Holds your Terraform state. Versioning is optional. |
+| Piece | Folder | What it does |
+| --- | --- | --- |
+| KMS key | `bootstrap` | Encrypts your Terraform state and the pipeline's files |
+| S3 bucket | `bootstrap` | Holds your Terraform state. Versioning is optional. |
+| CodePipeline | `pipeline` | Plans on every push, waits for your approval, then applies |
+| CodeBuild | `pipeline` | Runs `terraform plan` and `terraform apply` for the pipeline |
+| SES receipt rules | `pipeline` | Moved here from the root folder so the pipeline never needs a wildcard |
 
-These live in the `bootstrap` folder. You run it once, by hand.
+## Where everything lives
 
-## Step 1: Bootstrap the state bucket
+```
+aws-domain-email/            ← the root folder. Part 1 lives here.
+├── main.tf                  ← in the root folder. You edit this one in Step 5.
+├── versions.tf              ← in the root folder. You uncomment the backend line in Step 3.
+├── backend.hcl              ← in the root folder. You create this in Step 2.
+├── bootstrap/               ← a folder inside the root folder. Step 1.
+│   └── main.tf              ← in the bootstrap folder. You don't edit this one.
+├── pipeline/                ← a folder inside the root folder. Step 7.
+│   └── main.tf              ← in the pipeline folder. You don't edit this one.
+└── buildspec/               ← a folder inside the root folder. You don't edit these.
+```
+
+All of this comes with the repo. The only files you create are `backend.hcl` and your own `terraform.tfvars` files.
+
+**Which terminal?** The commands here work as written on Mac, Linux, and WSL. Windows PowerShell works too, but put quotes around any `-backend-config=...` flag. If you're in Command Prompt, use `copy` instead of `cp`.
+
+## Step 1: Build the state bucket
+
+**Folder: `bootstrap`.**
+
+The repo only has `terraform.tfvars.example`, so create your own `terraform.tfvars` by copying it:
 
 ```bash
 cd bootstrap
 cp terraform.tfvars.example terraform.tfvars
-# set region to the same one you used in Part 1
+```
 
+Open the new `bootstrap/terraform.tfvars` and set your region. It has to match the region you used in Part 1. Then, still in `bootstrap`:
+
+```bash
 terraform init
 terraform plan
 terraform apply
@@ -146,29 +174,37 @@ The plan should say **7 to add, 0 to change, 0 to destroy**.
 
 ### Optional: versioning
 
-Every time you run `terraform apply`, your state file gets overwritten. Versioning makes S3 keep the old copies instead of throwing them away. If your state ever gets corrupted or you delete something by mistake, you can restore an older copy from the S3 console.
+Every time you run `terraform apply`, your state file gets overwritten. Versioning makes S3 keep the old copies. If your state ever gets corrupted or you delete something by mistake, you can grab an older copy from the S3 console.
 
-The tradeoff is that every old copy still has your SMTP password in it. That's why the second optional block deletes old copies after 90 days.
+The catch is that every old copy still has your SMTP password in it. So there's a second block that deletes old copies after 90 days.
 
-**Cost:** less than a penny a month. A state file for this project is only a few KB, and S3 charges by the GB. Even with a new copy every time you apply, you'd never notice it on your bill.
+**Cost:** less than a penny a month. The state file is only a few KB, and S3 charges by the GB.
 
-**To turn it on:** uncomment both optional blocks in `bootstrap/main.tf` before you apply. The first one turns on versioning. The second one cleans up old copies. Then the plan says **9 to add** instead of 7.
+**To turn it on:** uncomment both optional blocks in `bootstrap/main.tf` before you apply. Then the plan says **9 to add** instead of 7.
 
 ### Get your values
+
+Still in `bootstrap`:
 
 ```bash
 terraform output -raw backend_hcl
 ```
 
+It prints your bucket, region, and KMS key. You need them in the next step.
+
 Keep the state file in the `bootstrap` folder. It has no secrets, but you need it if you ever change the bucket.
 
-## Step 2: Make backend.hcl
+## Step 2: Create backend.hcl
 
-In the main folder, make a copy of `backend.hcl.example` and name it `backend.hcl`. Open it and replace the bucket, region, and KMS key with the values from the output above.
+**Folder: the root folder.**
+
+The repo only has `backend.hcl.example`. Create your own by making a copy of it in the root folder and naming it `backend.hcl`. Open it and paste in your values from the output.
 
 ## Step 3: Turn on the S3 backend
 
-In the main folder, open `versions.tf` and uncomment this line:
+**Folder: the root folder.**
+
+Open `versions.tf` in the root folder and uncomment this line:
 
 ```hcl
 backend "s3" {}
@@ -176,13 +212,13 @@ backend "s3" {}
 
 ## Step 4: Move your state to S3
 
-From the main folder:
+**Folder: the root folder.**
 
 ```bash
 terraform init -migrate-state -backend-config=backend.hcl
 ```
 
-On Windows PowerShell, put quotes around the whole flag, or PowerShell splits it at the dot:
+On PowerShell:
 
 ```powershell
 terraform init -migrate-state "-backend-config=backend.hcl"
@@ -190,14 +226,104 @@ terraform init -migrate-state "-backend-config=backend.hcl"
 
 Type `yes` when it asks to copy your state to S3. Then run `terraform plan`. It should say **No changes**. If it wants to add or destroy anything, stop and check that `backend.hcl` is right.
 
-Once the plan is clean, delete `terraform.tfstate` and `terraform.tfstate.backup` from the main folder. They still have your SMTP password in them, and S3 has the real copy now.
+Once the plan is clean, delete `terraform.tfstate` and `terraform.tfstate.backup` from the root folder. They still have your SMTP password in them, and S3 has the real copy now.
 
-## Never commit this either
+## Step 5: Hand off the receipt rules
+
+**Folder: the root folder.** Not `bootstrap`, not `pipeline`.
+
+The SES receipt rule actions only accept `"*"` in IAM, so the pipeline doesn't manage them. They move to the `pipeline` folder, which you run by hand.
+
+Open `main.tf` in the root folder and find the Receipt rules section. Comment out the three resources, then uncomment the three `removed` blocks under them. Then, still in the root folder:
+
+```bash
+terraform plan
+terraform apply
+```
+
+The plan should say the three receipt rule resources will no longer be managed by Terraform, with nothing to destroy. If it says destroy, stop.
+
+## Step 6: Put the repo on your GitHub
+
+**Folder: the root folder.**
+
+The pipeline pulls from GitHub, so it needs your own copy. Fork this repo, then point your copy at your fork:
+
+```bash
+git remote set-url origin https://github.com/YOUR_USERNAME/aws-domain-email.git
+```
+
+Commit your changes to `versions.tf` and `main.tf`. Don't push yet. The pipeline isn't built yet.
+
+## Step 7: Build the pipeline
+
+**Folder: `pipeline`.**
+
+The repo only has `terraform.tfvars.example` here too, so create your own `terraform.tfvars` by copying it:
+
+```bash
+cd pipeline
+cp terraform.tfvars.example terraform.tfvars
+```
+
+Open the new `pipeline/terraform.tfvars` and fill it in. The first five values match your root folder's `terraform.tfvars`. Then add:
+
+| Value | What to put |
+| --- | --- |
+| `github_repo` | Your fork, like `yourname/aws-domain-email` |
+| `approval_email` | Where the approve email goes |
+| `terraform_version` | Run `terraform version` and use that number |
+
+The pipeline has to run the same Terraform version you do, or newer. Older Terraform can't read state that a newer one wrote.
+
+This folder keeps its state in the same S3 bucket, under its own key. Still in `pipeline`:
+
+```bash
+terraform init -backend-config=../backend.hcl -backend-config=key=aws-domain-email/pipeline.tfstate
+terraform plan
+terraform apply
+```
+
+On PowerShell:
+
+```powershell
+terraform init "-backend-config=../backend.hcl" "-backend-config=key=aws-domain-email/pipeline.tfstate"
+```
+
+The plan should say **3 to import, 18 to add, 0 to change, 0 to destroy**. The 3 imports are your receipt rules moving in.
+
+## Step 8: Approve GitHub and the email
+
+**In the AWS console.**
+
+1. Open CodePipeline, then Settings, then Connections.
+2. Click your connection, then Update pending connection, and sign in to GitHub.
+3. Check your email for a message from AWS Notifications and confirm the subscription.
+
+## Step 9: Push
+
+**Folder: the root folder.** Go back up out of `pipeline` first.
+
+```bash
+cd ..
+git push
+```
+
+Open CodePipeline in the console. You'll see Source, Plan, Approve, and Apply.
+
+When it gets to Approve, open the Plan stage logs. It should say **No changes**, since you already applied everything by hand. Approve it from the email or the console.
+
+The pipeline also runs once when it's created. That first run fails because the GitHub connection wasn't approved yet. That's fine. Your push starts a new one.
+
+From now on, every push to `main` goes through the pipeline.
+
+## Never commit these either
 
 - `backend.hcl` has your account ID and KMS key
+- `bootstrap/terraform.tfvars` and `pipeline/terraform.tfvars` have your values
 
-The `.gitignore` already covers it.
+The `.gitignore` already covers them. Run `git status` before every push anyway.
 
 ## Cost
 
-Part 2 adds about $1 a month for the KMS key. That brings the total to about $1.50 on free tier.
+Part 2 adds about $1 a month for the KMS key. That brings the total to about $1.50 on free tier. The pipeline costs a few cents each time it runs, since CodeBuild and CodePipeline charge by the minute.

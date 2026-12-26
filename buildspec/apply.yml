@@ -1,0 +1,31 @@
+version: 0.2
+
+phases:
+  install:
+    commands:
+      - cd /tmp
+      - TF_ZIP="terraform_${TF_VERSION}_linux_amd64.zip"
+      - curl -sSLO "https://releases.hashicorp.com/terraform/${TF_VERSION}/${TF_ZIP}"
+      - curl -sSLO "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_SHA256SUMS"
+      - grep " ${TF_ZIP}$" "terraform_${TF_VERSION}_SHA256SUMS" | sha256sum -c -
+      - unzip -o "${TF_ZIP}" -d /usr/local/bin
+      - terraform version
+      - cd "${CODEBUILD_SRC_DIR}"
+
+  pre_build:
+    commands:
+      - cd "${CODEBUILD_SRC_DIR}"
+      - >-
+        terraform init
+        -backend-config="bucket=${TF_STATE_BUCKET}"
+        -backend-config="key=${TF_STATE_KEY}"
+        -backend-config="region=${AWS_REGION}"
+        -backend-config="encrypt=true"
+        -backend-config="kms_key_id=${TF_STATE_KMS_KEY}"
+        -backend-config="use_lockfile=true"
+
+  build:
+    commands:
+      # Applies the exact plan you approved. No new plan.
+      # If anything changed since, Terraform refuses the stale plan.
+      - terraform apply tfplan

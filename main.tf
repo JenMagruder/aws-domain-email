@@ -278,6 +278,9 @@ resource "aws_lambda_permission" "ses" {
 # ---------------------------------------------------------------
 # Receipt rules
 # Only one rule set can be active per account and region.
+#
+# Part 2: these move to the pipeline folder. Comment out the three
+# resources below and uncomment the removed blocks under them.
 # ---------------------------------------------------------------
 
 resource "aws_ses_receipt_rule_set" "main" {
@@ -312,6 +315,29 @@ resource "aws_ses_receipt_rule" "forward" {
   # when it creates the rule, so both must exist first.
   depends_on = [aws_s3_bucket_policy.inbound, aws_lambda_permission.ses]
 }
+
+# Part 2: uncomment these. Terraform stops tracking the receipt rules
+# here without deleting them, so the pipeline folder can take them over.
+# removed {
+#   from = aws_ses_receipt_rule_set.main
+#   lifecycle {
+#     destroy = false
+#   }
+# }
+#
+# removed {
+#   from = aws_ses_active_receipt_rule_set.main
+#   lifecycle {
+#     destroy = false
+#   }
+# }
+#
+# removed {
+#   from = aws_ses_receipt_rule.forward
+#   lifecycle {
+#     destroy = false
+#   }
+# }
 
 # ---------------------------------------------------------------
 # SMTP credentials so Gmail can send as your address
